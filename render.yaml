@@ -4,7 +4,7 @@ services:
     name: tomato-live-api
     runtime: node
     region: singapore
-    plan: starter
+    plan: free
     buildCommand: npm ci && npm run build
     startCommand: npm start
     healthCheckPath: /health
@@ -30,13 +30,12 @@ services:
   - type: keyvalue
     name: tomato-live-redis
     region: singapore
-    plan: starter
+    plan: free
     maxmemoryPolicy: allkeys-lru
-    ipAllowList: []
 
 databases:
   - name: tomato-live-db
     databaseName: tomato_live
     user: tomato_user
     region: singapore
-    plan: basic-256mb
+    plan: free
