@@ -55,7 +55,8 @@ jobs:
 
       - name: Run Integration & Dispatch Race Tests
         env:
-          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/tomato_live_test?schema=public
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/tomato_live?schema=public
+          DIRECT_URL: postgresql://postgres:postgres@localhost:5432/tomato_live?schema=public
           REDIS_URL: redis://localhost:6379
           JWT_SECRET: ci_test_jwt_secret
           PAYMENT_WEBHOOK_SECRET: whsec_aiopen_r2_test
