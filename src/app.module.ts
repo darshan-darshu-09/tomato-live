@@ -19,6 +19,7 @@ import { HealthController } from './health/health.controller';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
 import { RolesGuard } from './common/guards/roles.guard';
 import { parseRedisUrl } from './redis/redis.util';
+import { DemoController } from './demo/demo.controller';
 
 @Module({
   imports: [
@@ -57,7 +58,7 @@ import { parseRedisUrl } from './redis/redis.util';
     SupportModule,
     EvalModule,
   ],
-  controllers: [HealthController],
+  controllers: [HealthController, DemoController],
   providers: [
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: JwtAuthGuard },

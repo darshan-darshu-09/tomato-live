@@ -1,5 +1,5 @@
 import { NestFactory } from '@nestjs/core';
-import { ValidationPipe } from '@nestjs/common';
+import { RequestMethod, ValidationPipe } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
@@ -13,7 +13,11 @@ async function bootstrap() {
   app.enableCors({ origin: true, credentials: true });
 
   app.setGlobalPrefix('api', {
-    exclude: ['health'],
+    exclude: [
+      { path: '/', method: RequestMethod.GET },
+      'health',
+      'demo',
+    ],
   });
 
   app.useGlobalPipes(
@@ -26,6 +30,10 @@ async function bootstrap() {
 
   app.useGlobalFilters(new AllExceptionsFilter());
 
+  app.getHttpAdapter().getInstance().get('/', (_req: any, res: any) => {
+    res.redirect(302, '/docs');
+  });
+
   const config = new DocumentBuilder()
     .setTitle('Tomato Live API')
     .setDescription(
@@ -35,9 +43,10 @@ async function bootstrap() {
     .addBearerAuth()
     .build();
 
- const document = SwaggerModule.createDocument(app, config);
+  const document = SwaggerModule.createDocument(app, config);
   SwaggerModule.setup('docs', app, document, {
-    customCssUrl: 'https://cdnjs.cloudflare.com/ajax/libs/swagger-ui/5.17.14/swagger-ui.min.css',
+    customCssUrl:
+      'https://cdnjs.cloudflare.com/ajax/libs/swagger-ui/5.17.14/swagger-ui.min.css',
     customJs: [
       'https://cdnjs.cloudflare.com/ajax/libs/swagger-ui/5.17.14/swagger-ui-bundle.min.js',
       'https://cdnjs.cloudflare.com/ajax/libs/swagger-ui/5.17.14/swagger-ui-standalone-preset.min.js',
