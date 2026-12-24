@@ -11,11 +11,13 @@ A high-concurrency, event-driven food delivery dispatch backend built with **Nes
 
 When an order is marked `READY`, an asynchronous dispatch worker assigns the nearest available rider within seconds—guaranteeing **zero double assignments**, **strict rider capacity enforcement**, **real-time customer tracking with live ETA**, **HMAC-verified payments**, and **tool-grounded AI support**.
 
-> 📐 For deep architectural details, locking proofs, sequence diagrams, and data model invariants, see **[ARCHITECTURE.md](./ARCHITECTURE.md)**.
+> 📐 For system diagrams, database schema, locking proofs, and architectural trade-offs, see **[ARCHITECTURE.md](./ARCHITECTURE.md)**.
 
 ---
 
 ## 🌐 Live Deployment
+
+All production endpoints are publicly accessible without authentication gates (verified in incognito mode):
 
 | Surface | URL |
 | :--- | :--- |
@@ -40,22 +42,27 @@ Executed via `npm run simulate` with **100 moving riders (capacity = 2)**, **10 
 
 ---
 
-## ✅ Feature & Requirement Coverage
+## ✅ Feature Status & Requirement Coverage
 
-| Area | Status | Implementation Highlights |
-| :--- | :---: | :--- |
-| **M1 — Auth, RBAC & Error Contract** | ✅ | JWT authentication (`customer`, `restaurant`, `rider`, `admin`), global `ValidationPipe`, unified `AllExceptionsFilter` JSON envelope, Swagger at `/docs`. |
-| **M2 — State Machine & Idempotency** | ✅ | Strict transitions (`PLACED → ACCEPTED → READY → PICKED_UP → DELIVERED` + cancellation rules) and `Idempotency-Key` order deduplication. |
-| **M3 — High-Frequency Rider Locations** | ✅ | Redis `GEOADD` / `GEOSEARCH` ingestion for 5s rider pings with automatic **60s inactivity offline detection** (`RIDER_OFFLINE_TTL_SECONDS=60`). |
-| **M4 — Concurrent Async Dispatch** | ✅ | Decoupled BullMQ worker (`dispatch-worker`) with **30s offer timeout & cascade** (`OFFER_TIMEOUT_MS=30000`), transactional locking, and DB-level invariants. |
-| **M5 — Realtime Tracking & Live ETA** | ✅ | **SSE (`GET /api/orders/:id/track`)** and **WebSocket (`subscribe_order`)** powered by Redis Pub/Sub, streaming live rider coordinates, status, and recalculated ETA. |
-| **M6 — Payment Webhooks** | ✅ | Raw-body HMAC-SHA256 verification (`X-Signature: t=<ts>,v1=<sig>`), replay protection, idempotent event ledger, payment-gated `ACCEPTED` transition. |
-| **M7 — Grounded AI Support & Ops Delays** | ✅ | `POST /api/support/ask` queries live order/dispatch/rider state via tool calls (never invents statuses) + `GET /api/ops/delays` delay classification. |
-| **G1 — Concurrency Integration Tests** | ✅ | `test/app.e2e-spec.ts` validates idempotency, forged/replayed webhooks, illegal transitions, parallel accept races, capacity limits, and late accepts. |
-| **G2 — Load Simulator** | ✅ | `scripts/simulate.ts` simulates 100 moving riders and 300 concurrent orders with automated invariant assertions. |
-| **Bonus 1 — Route-Corridor Batching** | ✅ | Stacks up to 2 compatible orders onto a single rider along aligned routes (`162/300` orders batched in simulation). |
-| **Bonus 2 — Surge-Aware Assignment** | ✅ | Real-time demand/supply zone tracking exposed via `GET /api/ops/surge` and factored into dispatch prioritization. |
-| **Bonus 3 — Rate Limiting** | ✅ | NestJS `ThrottlerModule` protecting endpoints via configurable env thresholds (`RATE_LIMIT_TTL_MS` / `RATE_LIMIT_LIMIT`) to allow evaluator burst throughput. |
+### Mandatory Requirements (M1–M7)
+| ID | Requirement | Status | Implementation Highlights |
+| :--- | :--- | :---: | :--- |
+| **M1** | **Auth, Roles, Validation & Error Contract** | ✅ Complete | JWT auth (`customer`, `restaurant`, `rider`, `admin`), global `JwtAuthGuard` + `RolesGuard`, global `ValidationPipe` (`whitelist`, `transform`), unified `AllExceptionsFilter` JSON envelope, Swagger UI at `/docs`. |
+| **M2** | **Order State Machine & Idempotency** | ✅ Complete | Strict transitions (`PLACED → ACCEPTED → READY → PICKED_UP → DELIVERED` + legal cancellation rules). `Idempotency-Key` header deduplicates order creation; order JSON includes `id`, `status`, and `total`. |
+| **M3** | **High-Frequency Rider Locations** | ✅ Complete | Redis `GEOADD` / `GEOSEARCH` ingests 5s rider pings in memory; per-rider heartbeat keys auto-expire riders offline after **60s** of silence (`RIDER_OFFLINE_TTL_SECONDS=60`). |
+| **M4** | **Concurrent Async Dispatch** | ✅ Complete | Decoupled BullMQ daemon (`dispatch-worker`, never inside the HTTP request) offers to nearest online rider, expires & cascades after **30s** (`OFFER_TIMEOUT_MS=30000`), and enforces zero double assignments & strict capacity via atomic DB locking. |
+| **M5** | **Realtime Tracking & Live ETA** | ✅ Complete | **SSE (`GET /api/orders/:id/track`)** and **WebSocket (`subscribe_order`)** backed by Redis Pub/Sub stream live status, rider coordinates, and recalculated ETA on every move. |
+| **M6** | **Signed & Idempotent Payment Webhooks** | ✅ Complete | Raw-body HMAC-SHA256 verification (`X-Signature: t=<unix>,v1=<hex>`) using `whsec_aiopen_r2_test`, replay protection, idempotent event ledger, and payment-gated `PLACED → ACCEPTED` transition. |
+| **M7** | **Grounded AI Support & Ops Delays** | ✅ Complete | `POST /api/support/ask` answers `"where is my order?"` and `"why is it late?"` strictly via live order/dispatch/rider tool calls (never invents statuses) and classifies operational delay reasons (`GET /api/ops/delays`). |
+
+### Good-to-Have (G1–G2) & Bonus Features
+| ID | Requirement | Status | Implementation Highlights |
+| :--- | :--- | :---: | :--- |
+| **G1** | **Dispatch Race Integration Tests** | ✅ Complete | `test/app.e2e-spec.ts` validates idempotency, forged/replayed webhooks, illegal transitions, parallel accept races, capacity ceilings, and late/expired accepts. |
+| **G2** | **High-Concurrency Load Simulator** | ✅ Complete | `scripts/simulate.ts` simulates 100 moving riders and 300 concurrent orders with automated invariant assertions. |
+| **B1** | **Route-Corridor Order Batching** | ✅ Live | Stacks up to 2 compatible orders along aligned pickup/drop routes onto a single rider (`162/300` orders batched in simulation). |
+| **B2** | **Surge-Aware Assignment** | ✅ Live | Real-time zone supply-demand tracking exposed at `GET /api/ops/surge` and integrated into dispatch scoring. |
+| **B3** | **Rate Limiting** | ✅ Live | NestJS `ThrottlerGuard` with env-tunable burst windows (`RATE_LIMIT_TTL_MS=60000`, `RATE_LIMIT_LIMIT=10000`). |
 
 ---
 
@@ -63,46 +70,51 @@ Executed via `npm run simulate` with **100 moving riders (capacity = 2)**, **10 
 
 ```mermaid
 flowchart LR
-    Client[Customer / Rider / Restaurant / Eval] -->|HTTPS REST + SSE| API[NestJS Modular API]
+    Client[Customer / Rider / Restaurant / Eval] -->|HTTPS REST + SSE| API[NestJS API on Vercel]
     API -->|Prisma Pooled| PG[(PostgreSQL / Neon)]
-    API -->|GEO + TTL + Cache| Redis[(Redis Cloud)]
+    API -->|GEO + TTL + Surge| Redis[(Redis Cloud)]
     API -->|Enqueue READY job| Queue[(BullMQ Queue)]
-    Queue --> Worker[Async Dispatch Worker Daemon]
-    Worker -->|Nearest Rider GEOSEARCH| Redis
+    Queue --> Worker[Async dispatch-worker Daemon]
+    Worker -->|GEOSEARCH + Batching| Redis
     Worker -->|Atomic Tx + Capacity Lock| PG
     Worker -->|Status & Offer Events| PubSub[(Redis Pub/Sub)]
     API -->|Location Ping + ETA| PubSub
-    PubSub -->|Live Stream| SSE[SSE / WebSocket Gateway]
+    PubSub -->|Live Event Stream| SSE[SSE / WebSocket Gateway]
     SSE --> Client
 ```
 
 ---
 
-## 📡 API & Realtime Contract
+## 📡 API, Test Hooks & Realtime Contract
 
-Interactive documentation with request/response schemas is available at **`/docs`** (and `/` redirects directly to `/docs`).
+Interactive OpenAPI documentation is live at **`https://tomato-live-oz84.vercel.app/docs`** (root `/` redirects to `/docs`).
 
-### Core REST Endpoints
+### Required Endpoints & Test Hooks (Exact Contract)
+
+| Method | Endpoint | Role / Auth | Contract Details |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/orders` | `customer` | Requires `Idempotency-Key` header. Returns order JSON including `id`, `status`, `total`. |
+| `GET` | `/api/orders/:id` | Authorized | Returns order JSON (`id`, `status`, `total`, assigned rider, timeline). |
+| `POST` | `/api/orders/:id/status` | `restaurant` / `rider` / `customer` | Enforces legal transitions; transitioning to `READY` enqueues async BullMQ dispatch. |
+| `GET` | `/api/orders/:id/track` | `customer` / `admin` | **SSE stream** emitting live order status, rider coordinates, distance, and ETA. |
+| `POST` | `/api/riders/:id/location` | `rider` | Ingests `{ lat, lng }` ping, updates Redis GEO index, refreshes 60s online TTL, and publishes live ETA. |
+| `GET` | `/api/riders/:id/offers` | `rider` | Returns `{"offers": [{"offer_id", "order_id"}]}` for active pending offers. |
+| `POST` | `/api/riders/:id/offers/:offerId/accept` | `rider` | Atomically assigns order to rider with single-assignment and capacity guarantees. |
+| `POST` | `/api/payments/webhook` | HMAC Signed | Body `{"id", "type": "payment.succeeded", "data": {"order_id", "amount"}}`; header `X-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>`. |
+| `POST` | `/api/support/ask` | `customer` | Grounded AI Q&A over real order/rider tool data + delay reason classification. |
+| `POST` | `/api/eval/actors` | Env-Gated | Enabled via `ENABLE_EVAL_HOOKS=true`. Seeds riders, restaurants, and customers near `{ lat, lng }` with `rider_capacity`. |
+
+### Supporting & Operational Endpoints
 
 | Method | Endpoint | Role / Auth | Description |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/health` | Public | Live PostgreSQL & Redis connectivity check |
-| `GET` | `/demo` | Public | Interactive live health & SSE order tracking console |
+| `GET` | `/health` | Public | Live PostgreSQL & Redis readiness probe |
+| `GET` | `/demo` | Public | Browser console for live `/health` and SSE tracking |
 | `POST` | `/api/auth/register` | Public | Register `customer`, `restaurant`, `rider`, or `admin` |
-| `POST` | `/api/auth/login` | Public | Obtain JWT bearer token |
-| `GET` | `/api/auth/me` | Authenticated | Current authenticated actor profile |
-| `POST` | `/api/orders` | `customer` | Create order (requires `Idempotency-Key` header; returns `id`, `status`, `total`) |
-| `GET` | `/api/orders/:id` | Authorized | Fetch order details (`id`, `status`, `total`, assigned rider, timeline) |
-| `POST` | `/api/orders/:id/status` | `restaurant` / `rider` / `customer` | Execute legal state transition (`READY` enqueues async dispatch) |
-| `GET` | `/api/orders/:id/track` | `customer` / `admin` | **SSE stream** of live order status, rider coordinates, and dynamic ETA |
-| `POST` | `/api/riders/:id/location` | `rider` | Ingest rider `{ lat, lng }` ping (updates Redis GEO + refreshes 60s TTL) |
-| `GET` | `/api/riders/:id/offers` | `rider` | List active dispatch offers: `{"offers": [{"offer_id", "order_id"}]}` |
-| `POST` | `/api/riders/:id/offers/:offerId/accept` | `rider` | Atomically accept offer (enforces capacity & single assignment) |
-| `POST` | `/api/payments/webhook` | HMAC Signed | Process `payment.succeeded` with `X-Signature: t=<unix>,v1=<hex>` |
-| `POST` | `/api/support/ask` | `customer` | Tool-grounded AI support (`"where is my order?"`, `"why is it late?"`) |
-| `GET` | `/api/ops/delays` | `admin` / `ops` | Classified operational delay breakdown |
-| `GET` | `/api/ops/surge` | `admin` / `ops` | Active zone surge multipliers & supply-demand telemetry |
-| `POST` | `/api/eval/actors` | Env-Gated | Seed test actors when `ENABLE_EVAL_HOOKS=true` |
+| `POST` | `/api/auth/login` | Public | Authenticate and receive JWT Bearer token |
+| `GET` | `/api/auth/me` | Authenticated | Return current authenticated user profile |
+| `GET` | `/api/ops/delays` | `admin` | Operational delay reason breakdown |
+| `GET` | `/api/ops/surge` | `admin` | Active zone surge multipliers & supply-demand telemetry |
 
 ### Realtime Tracking Channels
 
@@ -111,7 +123,7 @@ Interactive documentation with request/response schemas is available at **`/docs
 curl -N -H "Authorization: Bearer <CUSTOMER_JWT>" \
   [https://tomato-live-oz84.vercel.app/api/orders/](https://tomato-live-oz84.vercel.app/api/orders/)<ORDER_ID>/track
 ```
-Emits structured JSON frames on every status transition and rider location ping:
+Sample SSE payload emitted on status transitions and 5-second rider pings:
 ```json
 {
   "orderId": "ord_123",
@@ -124,29 +136,61 @@ Emits structured JSON frames on every status transition and rider location ping:
 }
 ```
 
-#### 2. WebSocket Gateway (Socket.IO — Persistent Server / Local)
-- **Event:** `subscribe_order`
+#### 2. WebSocket Channel (Socket.IO — Persistent Server / Local)
+- **Subscribe Event:** `subscribe_order`
 - **Payload:** `{ "orderId": "<ORDER_ID>", "token": "<CUSTOMER_JWT>" }`
-- **Broadcast Events:** `order_update`, `rider_location`
+- **Server Broadcast Events:** `order_update`, `rider_location`
 
-### Payment Webhook Signing Contract
-`POST /api/payments/webhook` validates the raw request body using:
+### Payment Webhook Signing Formula
+`POST /api/payments/webhook` verifies the exact raw request buffer (`rawBody: true`) against `PAYMENT_WEBHOOK_SECRET` (`whsec_aiopen_r2_test` on production):
 ```text
 X-Signature: t=<unix_seconds>,v1=<hex(HMAC-SHA256(PAYMENT_WEBHOOK_SECRET, "<t>.<raw_body>"))>
 ```
-Forged signatures, expired timestamps, and replayed event `id` values are rejected or deduplicated idempotently.
+Forged signatures and expired timestamps are rejected (`401`/`400`), and duplicate event `id` replays are deduplicated idempotently.
 
 ---
 
-## 🚀 Local Setup & Verification
+## 🔑 Test Logins & Quick Evaluation Access
+
+### Option A: Instant Multi-Role Seed Hook (Recommended)
+Create fresh JWT-authenticated `riders`, `restaurants`, and `customers` near any coordinate in one request:
+
+```bash
+curl -X POST [https://tomato-live-oz84.vercel.app/api/eval/actors](https://tomato-live-oz84.vercel.app/api/eval/actors) \
+  -H "Content-Type: application/json" \
+  -d '{"riders": 2, "restaurants": 1, "customers": 1, "near": {"lat": 12.9716, "lng": 77.5946}, "rider_capacity": 2}'
+```
+Response shape:
+```json
+{
+  "riders": [{ "id": "...", "token": "<JWT>", "capacity": 2 }],
+  "restaurants": [{ "id": "...", "token": "<JWT>" }],
+  "customers": [{ "id": "...", "token": "<JWT>" }]
+}
+```
+Copy any `token` into the **Authorize** dialog at `https://tomato-live-oz84.vercel.app/docs` or pass it in `Authorization: Bearer <JWT>`.
+
+### Option B: Standard Role Registration & Login
+Register any role once via `POST /api/auth/register` and log in via `POST /api/auth/login`:
+
+| Role | Example Email | Password | Primary Endpoints |
+| :--- | :--- | :--- | :--- |
+| `customer` | `customer@tomatolive.dev` | `Tomato@123` | `POST /api/orders`, `GET /api/orders/:id/track`, `POST /api/support/ask` |
+| `restaurant` | `restaurant@tomatolive.dev` | `Tomato@123` | `POST /api/orders/:id/status` (`READY`) |
+| `rider` | `rider@tomatolive.dev` | `Tomato@123` | `POST /api/riders/:id/location`, `GET /api/riders/:id/offers`, `POST .../accept` |
+| `admin` | `admin@tomatolive.dev` | `Tomato@123` | `GET /api/ops/delays`, `GET /api/ops/surge` |
+
+---
+
+## 🚀 Local Setup & `.env.example`
 
 ### Prerequisites
-- **Node.js 24+** (recommended for NestJS 12 + Jest ESM support)
+- **Node.js 24+** (recommended for NestJS 12 + Jest ESM compatibility)
 - **Docker & Docker Compose** (for local PostgreSQL 16 + Redis 7)
 
 ### 1. Clone & Install
 ```bash
-git clone [https://github.com/](https://github.com/)<your-username>/<your-repo>.git
+git clone https://github.com/darshan-darshu-09/tomato-live.git
 cd tomato-live
 npm install
 ```
@@ -156,55 +200,69 @@ npm install
 docker compose up -d
 ```
 
-### 3. Configure `.env`
-Create a `.env` file in the project root:
+### 3. Configure Environment Variables (`.env.example`)
+Copy `.env.example` to `.env` and adjust values as needed:
+```bash
+cp .env.example .env
+```
+
+Reference `.env.example` variables:
 ```env
 PORT=3000
 NODE_ENV=development
 
+# PostgreSQL (pooled URL for runtime, direct URL for Prisma migrations)
 DATABASE_URL="postgresql://postgres:postgres@localhost:5432/tomato_live?schema=public"
 DIRECT_URL="postgresql://postgres:postgres@localhost:5432/tomato_live?schema=public"
+
+# Redis (GEO tracking, 60s TTL heartbeats, Pub/Sub SSE, BullMQ queues)
 REDIS_URL="redis://localhost:6379"
 
+# Security & Webhooks
 JWT_SECRET="replace-with-64-char-random-hex"
 PAYMENT_WEBHOOK_SECRET="whsec_aiopen_r2_test"
+
+# Dispatch, Tracking, Eval & Rate Limiting
 ENABLE_EVAL_HOOKS="true"
 OFFER_TIMEOUT_MS=30000
 RIDER_OFFLINE_TTL_SECONDS=60
 RATE_LIMIT_TTL_MS=60000
 RATE_LIMIT_LIMIT=10000
 
-# Optional — grounded deterministic tool engine runs even without an API key
+# Optional — deterministic grounded tool engine runs even without an API key
 # GEMINI_API_KEY=""
 ```
 
-### 4. Run Database Migrations & Start Server
+### 4. Migrate Database & Run Locally
 ```bash
 npx prisma generate
 npx prisma migrate deploy
 npm run start:dev
 ```
-Verify `http://localhost:3000/health`, `http://localhost:3000/docs`, and `http://localhost:3000/demo`.
+Verify:
+- `http://localhost:3000/health`
+- `http://localhost:3000/docs`
+- `http://localhost:3000/demo`
 
 ---
 
 ## 🧪 Tests & Load Simulator
 
-### Run E2E & Dispatch Race Integration Suite (G1)
+### E2E & Dispatch Race Integration Suite (G1)
 ```bash
 npm run test:e2e
 ```
-Verifies:
-- Idempotent order creation & legal state machine transitions
-- Forged and replayed payment webhook rejection
-- Parallel rider offer acceptance race conditions (`0` double assignments, capacity respected, expired/late accepts rejected)
+Validates:
+- Order creation idempotency and illegal state transition rejections
+- Forged signature and replayed payment webhook rejection
+- Parallel rider offer-acceptance race conditions (`0` double assignments, capacity ceiling enforced, expired/late accepts rejected)
 
-### Run 100-Rider / 300-Order Load Simulator (G2)
-With the server running:
+### 100-Rider / 300-Order Load Simulator (G2)
+Run locally:
 ```bash
 npm run simulate
 ```
-To run against the live production deployment:
+Run against live production:
 ```bash
 # PowerShell
 $env:SIM_BASE_URL="[https://tomato-live-oz84.vercel.app](https://tomato-live-oz84.vercel.app)"; npm run simulate
@@ -217,16 +275,28 @@ SIM_BASE_URL="[https://tomato-live-oz84.vercel.app](https://tomato-live-oz84.ver
 
 ## ☁️ Production Deployment (Vercel + Neon + Redis Cloud)
 
-1. Provision **Neon PostgreSQL** (`us-east-1`) and **Redis Cloud** (`us-east-1`) so compute, database, and cache stay colocated with Vercel `iad1`.
-2. Configure Production Environment Variables in Vercel:
+1. **Colocate Infrastructure:** Neon PostgreSQL (`us-east-1`), Redis Cloud (`us-east-1`), and Vercel Functions (`iad1`) run in the same US-East region for single-digit millisecond round-trips.
+2. **Vercel Production Environment Variables:**
    - `DATABASE_URL` (Neon pooled URL with `?sslmode=require&pgbouncer=true`)
    - `DIRECT_URL` (Neon direct URL with `?sslmode=require`)
-   - `REDIS_URL` (Redis Cloud connection URI)
-   - `NODE_OPTIONS=--experimental-require-module` (enables CJS-to-ESM loading for NestJS 12 on Vercel)
-   - `JWT_SECRET`, `PAYMENT_WEBHOOK_SECRET=whsec_aiopen_r2_test`, `ENABLE_EVAL_HOOKS=true`, `OFFER_TIMEOUT_MS=30000`, `RIDER_OFFLINE_TTL_SECONDS=60`
+   - `REDIS_URL` (Redis Cloud URI)
+   - `NODE_OPTIONS=--experimental-require-module` (enables CJS-to-ESM loading for NestJS 12 on Vercel serverless)
+   - `JWT_SECRET`, `PAYMENT_WEBHOOK_SECRET=whsec_aiopen_r2_test`, `ENABLE_EVAL_HOOKS=true`
+   - `OFFER_TIMEOUT_MS=30000`, `RIDER_OFFLINE_TTL_SECONDS=60`
    - `RATE_LIMIT_TTL_MS=60000`, `RATE_LIMIT_LIMIT=10000`
-3. Deploy to Production (starts both the HTTP/SSE API and the persistent `dispatch-worker` BullMQ daemon):
+3. **Deploy API + Persistent BullMQ Worker Daemon (`Dockerfile.worker`):**
    ```bash
    vercel deploy --prod
    vercel daemons ls
    ```
+
+---
+
+## 🤖 AI Usage Log
+
+| Phase | How AI Was Used | Human Verification & Ownership |
+| :--- | :--- | :--- |
+| **Architecture & Schema Design** | Explored Redis GEO + BullMQ worker decoupling, transactional row-locking invariants, and Prisma indexing strategies. | Finalized all schema constraints, state-machine rules, locking proofs, and trade-offs documented in `ARCHITECTURE.md`. |
+| **Core Backend Implementation (M1–M7 & Bonus)** | Accelerated NestJS boilerplate across Auth/RBAC guards, DTO validation, raw-body HMAC webhook verification, Redis Pub/Sub SSE streaming, tool-grounded AI support, route-corridor batching, and surge scoring. | Audited every required endpoint path, payload field (`id`, `status`, `total`, `offer_id`, `order_id`, `rider_capacity`), and error contract against the problem specification. |
+| **Concurrency Testing & Simulation (G1–G2)** | Assisted in drafting parallel race-condition E2E tests (`test/app.e2e-spec.ts`) and the 100-rider / 300-order simulator (`scripts/simulate.ts`). | Executed `npm run test:e2e` and `npm run simulate` directly, verifying 300/300 delivered orders in 22.1s with 0 double assignments and 0 capacity violations. |
+| **Deployment & Production Debugging** | Helped diagnose Vercel `ERR_REQUIRE_ESM` (`NODE_OPTIONS`), `Dockerfile.worker` compiled entrypoint path, TypeScript 6 `tsconfig.json` flags, `setGlobalPrefix` exclusions for `/` and `/demo`, and simulator rate-limit tuning. | Verified builds (`npm run build`), pushed to GitHub Actions CI, deployed to Vercel Production, and validated live endpoints and daemon status. |
