@@ -1,7 +1,7 @@
 # 🍅 Tomato Live — Real-Time Food Dispatch & Tracking Backend
 
 ![NestJS](https://img.shields.io/badge/NestJS-12-E0234E?style=flat-square&logo=nestjs&logoColor=white)
-![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?style=flat-square&logo=typescript&logoColor=white)
+![TypeScript](https://img.shields.io/badge/TypeScript-6-3178C6?style=flat-square&logo=typescript&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Prisma-4169E1?style=flat-square&logo=postgresql&logoColor=white)
 ![Redis](https://img.shields.io/badge/Redis-GEO%20%2B%20Pub%2FSub-DC382D?style=flat-square&logo=redis&logoColor=white)
 ![BullMQ](https://img.shields.io/badge/BullMQ-Async%20Dispatch-FF6B00?style=flat-square)
@@ -19,10 +19,10 @@ When an order is marked `READY`, an asynchronous dispatch worker assigns the nea
 
 | Surface | URL |
 | :--- | :--- |
-| **Base API** | `https://<your-app>.vercel.app` |
-| **Health Check (Postgres + Redis)** | `https://<your-app>.vercel.app/health` |
-| **OpenAPI / Swagger Docs** | `https://<your-app>.vercel.app/docs` |
-| **Live Tracking & Ops Console** | `https://<your-app>.vercel.app/demo` |
+| **Base API (redirects `/` → `/docs`)** | `https://tomato-live-oz84.vercel.app` |
+| **Health Check (Postgres + Redis)** | `https://tomato-live-oz84.vercel.app/health` |
+| **OpenAPI / Swagger Docs** | `https://tomato-live-oz84.vercel.app/docs` |
+| **Live Tracking & Ops Console** | `https://tomato-live-oz84.vercel.app/demo` |
 
 ---
 
@@ -55,7 +55,7 @@ Executed via `npm run simulate` with **100 moving riders (capacity = 2)**, **10 
 | **G2 — Load Simulator** | ✅ | `scripts/simulate.ts` simulates 100 moving riders and 300 concurrent orders with automated invariant assertions. |
 | **Bonus 1 — Route-Corridor Batching** | ✅ | Stacks up to 2 compatible orders onto a single rider along aligned routes (`162/300` orders batched in simulation). |
 | **Bonus 2 — Surge-Aware Assignment** | ✅ | Real-time demand/supply zone tracking exposed via `GET /api/ops/surge` and factored into dispatch prioritization. |
-| **Bonus 3 — Rate Limiting** | ✅ | NestJS `ThrottlerModule` protecting public endpoints while allowing evaluator burst throughput. |
+| **Bonus 3 — Rate Limiting** | ✅ | NestJS `ThrottlerModule` protecting endpoints via configurable env thresholds (`RATE_LIMIT_TTL_MS` / `RATE_LIMIT_LIMIT`) to allow evaluator burst throughput. |
 
 ---
 
@@ -80,13 +80,14 @@ flowchart LR
 
 ## 📡 API & Realtime Contract
 
-Interactive documentation with request/response schemas is available at **`/docs`**.
+Interactive documentation with request/response schemas is available at **`/docs`** (and `/` redirects directly to `/docs`).
 
 ### Core REST Endpoints
 
 | Method | Endpoint | Role / Auth | Description |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/health` | Public | Live PostgreSQL & Redis connectivity check |
+| `GET` | `/demo` | Public | Interactive live health & SSE order tracking console |
 | `POST` | `/api/auth/register` | Public | Register `customer`, `restaurant`, `rider`, or `admin` |
 | `POST` | `/api/auth/login` | Public | Obtain JWT bearer token |
 | `GET` | `/api/auth/me` | Authenticated | Current authenticated actor profile |
@@ -108,7 +109,7 @@ Interactive documentation with request/response schemas is available at **`/docs
 #### 1. Server-Sent Events (Primary — Production & Serverless Compatible)
 ```bash
 curl -N -H "Authorization: Bearer <CUSTOMER_JWT>" \
-  https://<your-app>.vercel.app/api/orders/<ORDER_ID>/track
+  [https://tomato-live-oz84.vercel.app/api/orders/](https://tomato-live-oz84.vercel.app/api/orders/)<ORDER_ID>/track
 ```
 Emits structured JSON frames on every status transition and rider location ping:
 ```json
@@ -124,9 +125,9 @@ Emits structured JSON frames on every status transition and rider location ping:
 ```
 
 #### 2. WebSocket Gateway (Socket.IO — Persistent Server / Local)
-* **Event:** `subscribe_order`
-* **Payload:** `{ "orderId": "<ORDER_ID>", "token": "<CUSTOMER_JWT>" }`
-* **Broadcast Events:** `order_update`, `rider_location`
+- **Event:** `subscribe_order`
+- **Payload:** `{ "orderId": "<ORDER_ID>", "token": "<CUSTOMER_JWT>" }`
+- **Broadcast Events:** `order_update`, `rider_location`
 
 ### Payment Webhook Signing Contract
 `POST /api/payments/webhook` validates the raw request body using:
@@ -140,8 +141,8 @@ Forged signatures, expired timestamps, and replayed event `id` values are reject
 ## 🚀 Local Setup & Verification
 
 ### Prerequisites
-* **Node.js 24+** (recommended for NestJS 12 + Jest ESM support)
-* **Docker & Docker Compose** (for local PostgreSQL 16 + Redis 7)
+- **Node.js 24+** (recommended for NestJS 12 + Jest ESM support)
+- **Docker & Docker Compose** (for local PostgreSQL 16 + Redis 7)
 
 ### 1. Clone & Install
 ```bash
@@ -170,6 +171,8 @@ PAYMENT_WEBHOOK_SECRET="whsec_aiopen_r2_test"
 ENABLE_EVAL_HOOKS="true"
 OFFER_TIMEOUT_MS=30000
 RIDER_OFFLINE_TTL_SECONDS=60
+RATE_LIMIT_TTL_MS=60000
+RATE_LIMIT_LIMIT=10000
 
 # Optional — grounded deterministic tool engine runs even without an API key
 # GEMINI_API_KEY=""
@@ -181,7 +184,7 @@ npx prisma generate
 npx prisma migrate deploy
 npm run start:dev
 ```
-Verify `http://localhost:3000/health` and `http://localhost:3000/docs`.
+Verify `http://localhost:3000/health`, `http://localhost:3000/docs`, and `http://localhost:3000/demo`.
 
 ---
 
@@ -192,22 +195,22 @@ Verify `http://localhost:3000/health` and `http://localhost:3000/docs`.
 npm run test:e2e
 ```
 Verifies:
-* Idempotent order creation & legal state machine transitions
-* Forged and replayed payment webhook rejection
-* Parallel rider offer acceptance race conditions (`0` double assignments, capacity respected, expired/late accepts rejected)
+- Idempotent order creation & legal state machine transitions
+- Forged and replayed payment webhook rejection
+- Parallel rider offer acceptance race conditions (`0` double assignments, capacity respected, expired/late accepts rejected)
 
 ### Run 100-Rider / 300-Order Load Simulator (G2)
 With the server running:
 ```bash
 npm run simulate
 ```
-To run against your live production deployment:
+To run against the live production deployment:
 ```bash
 # PowerShell
-$env:SIM_BASE_URL="https://<your-app>.vercel.app"; npm run simulate
+$env:SIM_BASE_URL="[https://tomato-live-oz84.vercel.app](https://tomato-live-oz84.vercel.app)"; npm run simulate
 
 # Bash / macOS / Linux
-SIM_BASE_URL="https://<your-app>.vercel.app" npm run simulate
+SIM_BASE_URL="[https://tomato-live-oz84.vercel.app](https://tomato-live-oz84.vercel.app)" npm run simulate
 ```
 
 ---
@@ -216,10 +219,12 @@ SIM_BASE_URL="https://<your-app>.vercel.app" npm run simulate
 
 1. Provision **Neon PostgreSQL** (`us-east-1`) and **Redis Cloud** (`us-east-1`) so compute, database, and cache stay colocated with Vercel `iad1`.
 2. Configure Production Environment Variables in Vercel:
-   * `DATABASE_URL` (Neon pooled URL with `?sslmode=require&pgbouncer=true`)
-   * `DIRECT_URL` (Neon direct URL with `?sslmode=require`)
-   * `REDIS_URL` (Redis Cloud connection URI)
-   * `JWT_SECRET`, `PAYMENT_WEBHOOK_SECRET=whsec_aiopen_r2_test`, `ENABLE_EVAL_HOOKS=true`, `OFFER_TIMEOUT_MS=30000`, `RIDER_OFFLINE_TTL_SECONDS=60`
+   - `DATABASE_URL` (Neon pooled URL with `?sslmode=require&pgbouncer=true`)
+   - `DIRECT_URL` (Neon direct URL with `?sslmode=require`)
+   - `REDIS_URL` (Redis Cloud connection URI)
+   - `NODE_OPTIONS=--experimental-require-module` (enables CJS-to-ESM loading for NestJS 12 on Vercel)
+   - `JWT_SECRET`, `PAYMENT_WEBHOOK_SECRET=whsec_aiopen_r2_test`, `ENABLE_EVAL_HOOKS=true`, `OFFER_TIMEOUT_MS=30000`, `RIDER_OFFLINE_TTL_SECONDS=60`
+   - `RATE_LIMIT_TTL_MS=60000`, `RATE_LIMIT_LIMIT=10000`
 3. Deploy to Production (starts both the HTTP/SSE API and the persistent `dispatch-worker` BullMQ daemon):
    ```bash
    vercel deploy --prod
