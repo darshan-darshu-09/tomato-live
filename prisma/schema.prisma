@@ -1,0 +1,171 @@
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "rhel-openssl-3.0.x", "linux-musl-openssl-3.0.x"]
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum Role {
+  customer
+  restaurant
+  rider
+  admin
+}
+
+enum OrderStatus {
+  PLACED
+  ACCEPTED
+  READY
+  PICKED_UP
+  DELIVERED
+  CANCELLED
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  REFUNDED
+}
+
+enum OfferStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  EXPIRED
+  CANCELLED
+}
+
+model User {
+  id           String      @id @default(cuid())
+  email        String      @unique
+  passwordHash String
+  name         String
+  role         Role
+  createdAt    DateTime    @default(now())
+
+  restaurant   Restaurant?
+  rider        Rider?
+  orders       Order[]     @relation("CustomerOrders")
+
+  @@map("users")
+}
+
+model Restaurant {
+  id        String   @id @default(cuid())
+  userId    String   @unique
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name      String
+  lat       Float
+  lng       Float
+  createdAt DateTime @default(now())
+
+  orders    Order[]
+
+  @@map("restaurants")
+}
+
+model Rider {
+  id                String          @id @default(cuid())
+  userId            String          @unique
+  user              User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name              String
+  capacity          Int             @default(2)
+  activeOrdersCount Int             @default(0) @map("active_orders_count")
+  createdAt         DateTime        @default(now())
+
+  orders            Order[]
+  offers            DispatchOffer[]
+
+  @@map("riders")
+}
+
+model Order {
+  id              String          @id @default(cuid())
+  idempotencyKey  String?         @map("idempotency_key")
+  customerId      String          @map("customer_id")
+  customer        User            @relation("CustomerOrders", fields: [customerId], references: [id])
+  restaurantId    String          @map("restaurant_id")
+  restaurant      Restaurant      @relation(fields: [restaurantId], references: [id])
+  riderId         String?         @map("rider_id")
+  rider           Rider?          @relation(fields: [riderId], references: [id])
+
+  status          OrderStatus     @default(PLACED)
+  paymentStatus   PaymentStatus   @default(PENDING) @map("payment_status")
+  items           Json
+  total           Float
+  deliveryLat     Float           @map("delivery_lat")
+  deliveryLng     Float           @map("delivery_lng")
+  deliveryAddress String?         @map("delivery_address")
+
+  surgeMultiplier Float           @default(1.0) @map("surge_multiplier")
+  batchGroupId    String?         @map("batch_group_id")
+  delayReason     String?         @map("delay_reason")
+
+  placedAt        DateTime        @default(now()) @map("placed_at")
+  paidAt          DateTime?       @map("paid_at")
+  acceptedAt      DateTime?       @map("accepted_at")
+  readyAt         DateTime?       @map("ready_at")
+  assignedAt      DateTime?       @map("assigned_at")
+  pickedUpAt      DateTime?       @map("picked_up_at")
+  deliveredAt     DateTime?       @map("delivered_at")
+  cancelledAt     DateTime?       @map("cancelled_at")
+  updatedAt       DateTime        @updatedAt @map("updated_at")
+
+  offers          DispatchOffer[]
+  supportLogs     SupportLog[]
+
+  @@unique([customerId, idempotencyKey], name: "uniq_customer_idempotency")
+  @@index([status])
+  @@index([riderId, status])
+  @@index([restaurantId, status])
+  @@map("orders")
+}
+
+model DispatchOffer {
+  id          String      @id @default(cuid())
+  orderId     String      @map("order_id")
+  order       Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  riderId     String      @map("rider_id")
+  rider       Rider       @relation(fields: [riderId], references: [id], onDelete: Cascade)
+  status      OfferStatus @default(PENDING)
+  distanceKm  Float?      @map("distance_km")
+  isBatched   Boolean     @default(false) @map("is_batched")
+  attempt     Int         @default(1)
+  expiresAt   DateTime    @map("expires_at")
+  respondedAt DateTime?   @map("responded_at")
+  createdAt   DateTime    @default(now()) @map("created_at")
+
+  @@index([riderId, status, expiresAt])
+  @@index([orderId, status])
+  @@map("dispatch_offers")
+}
+
+model WebhookEvent {
+  id          String   @id
+  type        String
+  orderId     String?  @map("order_id")
+  payload     Json
+  processedAt DateTime @default(now()) @map("processed_at")
+
+  @@map("webhook_events")
+}
+
+model SupportLog {
+  id          String   @id @default(cuid())
+  orderId     String   @map("order_id")
+  order       Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  question    String
+  answer      String
+  delayCode   String   @map("delay_code")
+  isDelayed   Boolean  @default(false) @map("is_delayed")
+  toolsUsed   Json     @map("tools_used")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@index([delayCode])
+  @@map("support_logs")
+}

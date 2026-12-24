@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tomato Live — Dispatch & Live Tracking Console</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    * { box-sizing: border-box; font-family: Inter, system-ui, sans-serif; }
+    body { margin: 0; background: #0f172a; color: #e2e8f0; display: grid; grid-template-columns: 380px 1fr; height: 100vh; }
+    aside { background: #1e293b; border-right: 1px solid #334155; padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+    main { display: grid; grid-template-rows: 1fr 240px; height: 100vh; }
+    #map { width: 100%; height: 100%; }
+    h1 { margin: 0; font-size: 18px; color: #f87171; }
+    .card { background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 12px; }
+    .card h3 { margin: 0 0 8px 0; font-size: 13px; text-transform: uppercase; letter-spacing: 0.05em; color: #94a3b8; }
+    button { background: #ef4444; color: #fff; border: none; border-radius: 6px; padding: 8px 10px; font-size: 12px; font-weight: 600; cursor: pointer; width: 100%; margin-top: 6px; }
+    button:hover { background: #dc2626; }
+    button.sec { background: #334155; }
+    button.sec:hover { background: #475569; }
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    input { width: 100%; background: #1e293b; color: #f8fafc; border: 1px solid #475569; border-radius: 6px; padding: 7px 8px; font-size: 12px; }
+    .kv { display: flex; justify-content: space-between; font-size: 12px; padding: 3px 0; border-bottom: 1px dashed #1e293b; }
+    .badge { padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 700; background: #334155; color: #38bdf8; }
+    #log { background: #020617; border-top: 1px solid #334155; padding: 10px 14px; overflow-y: auto; font-family: ui-monospace, monospace; font-size: 12px; }
+    .log-line { margin-bottom: 4px; color: #cbd5e1; }
+    .log-line span { color: #38bdf8; }
+  </style>
+</head>
+<body>
+  <aside>
+    <h1>🍅 Tomato Live Console</h1>
+
+    <div class="card">
+      <h3>1. Setup & Order Lifecycle</h3>
+      <button onclick="seedAndPlaceOrder()">Seed Actors & Place Order</button>
+      <div class="grid2">
+        <button class="sec" onclick="sendSignedPayment()">Pay (HMAC Webhook)</button>
+        <button class="sec" onclick="setStatus('ACCEPTED')">Restaurant ACCEPT</button>
+      </div>
+      <div class="grid2">
+        <button class="sec" onclick="setStatus('READY')">Mark READY (Dispatch)</button>
+        <button class="sec" onclick="acceptFirstOffer()">Rider Accept Offer</button>
+      </div>
+      <div class="grid2">
+        <button class="sec" onclick="setStatus('PICKED_UP')">Rider PICKED_UP</button>
+        <button class="sec" onclick="setStatus('DELIVERED')">Rider DELIVERED</button>
+      </div>
+      <button class="sec" onclick="stepRiderTowardCustomer()">Move Rider Ping (+1 step)</button>
+    </div>
+
+    <div class="card">
+      <h3>2. Live Order Telemetry (SSE)</h3>
+      <div class="kv"><span>Order ID</span><strong id="st-order">—</strong></div>
+      <div class="kv"><span>Status</span><span class="badge" id="st-status">—</span></div>
+      <div class="kv"><span>Payment</span><strong id="st-pay">—</strong></div>
+      <div class="kv"><span>Assigned Rider</span><strong id="st-rider">—</strong></div>
+      <div class="kv"><span>Live ETA</span><strong id="st-eta">—</strong></div>
+      <div class="kv"><span>Surge Multiplier</span><strong id="st-surge">1.0x</strong></div>
+    </div>
+
+    <div class="card">
+      <h3>3. AI Support (Tool-Grounded)</h3>
+      <input id="ai-q" value="Where is my order and why is it late?" />
+      <button onclick="askAiSupport()">Ask AI Support</button>
+      <div id="ai-out" style="margin-top:8px; font-size:12px; line-height:1.4; color:#a7f3d0;"></div>
+    </div>
+  </aside>
+
+  <main>
+    <div id="map"></div>
+    <div id="log"><div class="log-line"><span>[BOOT]</span> Ready. Click "Seed Actors & Place Order" to start live demo.</div></div>
+  </main>
+
+  <script>
+    const BASE = window.location.origin;
+    const CENTER = { lat: 12.9716, lng: 77.5946 };
+    const DROPOFF = { lat: 12.9825, lng: 77.6065 };
+    const WEBHOOK_SECRET = 'whsec_aiopen_r2_test';
+
+    const map = L.map('map').setView([CENTER.lat, CENTER.lng], 14);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map);
+
+    let restMarker = L.marker([CENTER.lat, CENTER.lng]).addTo(map).bindPopup('Restaurant');
+    let dropMarker = L.marker([DROPOFF.lat, DROPOFF.lng]).addTo(map).bindPopup('Customer Dropoff');
+    let riderMarker = null;
+
+    let state = { customer: null, restaurant: null, riders: [], orderId: null, activeRider: null, riderPos: { lat: 12.968, lng: 77.591 }, sse: null };
+
+    function log(tag, msg) {
+      const el = document.getElementById('log');
+      el.innerHTML = `<div class="log-line"><span>[${new Date().toLocaleTimeString()} ${tag}]</span> ${msg}</div>` + el.innerHTML;
+    }
+
+    async function api(path, opts = {}) {
+      const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
+      if (opts.token) headers['Authorization'] = `Bearer ${opts.token}`;
+      const res = await fetch(`${BASE}${path}`, { method: opts.method || 'GET', headers, body: opts.body ? JSON.stringify(opts.body) : undefined });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) log('ERR', `${path} -> ${res.status} ${JSON.stringify(data.error || data)}`);
+      return { ok: res.ok, status: res.status, data };
+    }
+
+    async function hmacHex(secret, message) {
+      const enc = new TextEncoder();
+      const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+      const sig = await crypto.subtle.sign('HMAC', key, enc.encode(message));
+      return Array.from(new Uint8Array(sig)).map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    async function seedAndPlaceOrder() {
+      const seeded = await api('/api/eval/actors', {
+        method: 'POST',
+        body: { riders: 3, restaurants: 1, customers: 1, near: CENTER, rider_capacity: 2 }
+      });
+      if (!seeded.ok) return;
+      state.customer = seeded.data.customers[0];
+      state.restaurant = seeded.data.restaurants[0];
+      state.riders = seeded.data.riders;
+      state.riderPos = { lat: 12.969, lng: 77.592 };
+      log('EVAL', `Seeded 3 riders, 1 restaurant, 1 customer`);
+
+      const ord = await api('/api/orders', {
+        method: 'POST',
+        token: state.customer.token,
+        headers: { 'Idempotency-Key': `demo_${Date.now()}` },
+        body: { restaurant_id: state.restaurant.id, items: [{ name: 'Masala Dosa', quantity: 2, price: 180 }], dropoff: DROPOFF }
+      });
+      if (!ord.ok) return;
+      state.orderId = ord.data.id;
+      updatePanel(ord.data);
+      connectSse(state.orderId, state.customer.token);
+      log('ORDER', `Created ${state.orderId} (total: ${ord.data.total}, surge: ${ord.data.surge_multiplier}x)`);
+    }
+
+    function connectSse(orderId, token) {
+      if (state.sse) state.sse.close();
+      state.sse = new EventSource(`${BASE}/api/orders/${orderId}/track?token=${encodeURIComponent(token)}`);
+      ['order_snapshot', 'payment_succeeded', 'status_update', 'rider_assigned', 'location_update'].forEach(ev => {
+        state.sse.addEventListener(ev, (e) => {
+          const d = JSON.parse(e.data);
+          updatePanel(d);
+          log(`SSE:${ev}`, `status=${d.status || '-'} eta=${d.eta_seconds ?? '-'}s`);
+        });
+      });
+    }
+
+    function updatePanel(d) {
+      if (d.order_id || d.id) document.getElementById('st-order').textContent = (d.order_id || d.id).slice(0, 14);
+      if (d.status) document.getElementById('st-status').textContent = d.status;
+      if (d.payment_status) document.getElementById('st-pay').textContent = d.payment_status;
+      if (d.rider_id !== undefined) document.getElementById('st-rider').textContent = d.rider_id ? d.rider_id.slice(0, 12) : 'Unassigned';
+      if (d.eta_seconds !== undefined) document.getElementById('st-eta').textContent = d.eta_seconds != null ? `${d.eta_seconds}s (~${d.eta_minutes}m)` : '—';
+      if (d.surge_multiplier) document.getElementById('st-surge').textContent = `${d.surge_multiplier}x`;
+      if (d.rider_location) {
+        const ll = [d.rider_location.lat, d.rider_location.lng];
+        if (!riderMarker) riderMarker = L.circleMarker(ll, { radius: 9, color: '#ef4444', fillColor: '#f87171', fillOpacity: 0.9 }).addTo(map).bindPopup('Active Rider');
+        else riderMarker.setLatLng(ll);
+      }
+    }
+
+    async function sendSignedPayment() {
+      if (!state.orderId) return;
+      const bodyObj = { id: `evt_demo_${Date.now()}`, type: 'payment.succeeded', data: { order_id: state.orderId, amount: 360 } };
+      const raw = JSON.stringify(bodyObj);
+      const t = Math.floor(Date.now() / 1000);
+      const v1 = await hmacHex(WEBHOOK_SECRET, `${t}.${raw}`);
+      const res = await fetch(`${BASE}/api/payments/webhook`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Signature': `t=${t},v1=${v1}` },
+        body: raw
+      });
+      const data = await res.json();
+      log('PAY', `Webhook ${res.status}: ${JSON.stringify(data)}`);
+    }
+
+    async function setStatus(status) {
+      if (!state.orderId) return;
+      const actor = (status === 'ACCEPTED' || status === 'READY') ? state.restaurant : state.activeRider;
+      if (!actor) return log('WARN', 'Assign a rider before PICKED_UP / DELIVERED');
+      const res = await api(`/api/orders/${state.orderId}/status`, { method: 'POST', token: actor.token, body: { status } });
+      if (res.ok) log('STATE', `Transitioned -> ${res.data.status}`);
+    }
+
+    async function acceptFirstOffer() {
+      for (const r of state.riders) {
+        const off = await api(`/api/riders/${r.id}/offers`, { token: r.token });
+        if (off.ok && off.data.offers.length > 0) {
+          const offerId = off.data.offers[0].offer_id;
+          const acc = await api(`/api/riders/${r.id}/offers/${offerId}/accept`, { method: 'POST', token: r.token });
+          if (acc.ok) {
+            state.activeRider = r;
+            log('DISPATCH', `Rider ${r.id.slice(0, 10)} accepted ${offerId} (batched=${acc.data.is_batched})`);
+            return;
+          }
+        }
+      }
+      log('DISPATCH', 'No pending offers yet (mark order READY first, wait ~1s)');
+    }
+
+    async function stepRiderTowardCustomer() {
+      if (!state.activeRider) return log('WARN', 'Accept an offer first');
+      state.riderPos.lat += (DROPOFF.lat - state.riderPos.lat) * 0.25;
+      state.riderPos.lng += (DROPOFF.lng - state.riderPos.lng) * 0.25;
+      await api(`/api/riders/${state.activeRider.id}/location`, {
+        method: 'POST',
+        token: state.activeRider.token,
+        body: { lat: state.riderPos.lat, lng: state.riderPos.lng, speed: 28 }
+      });
+    }
+
+    async function askAiSupport() {
+      if (!state.orderId) return;
+      const question = document.getElementById('ai-q').value;
+      const res = await api('/api/support/ask', { method: 'POST', token: state.customer.token, body: { order_id: state.orderId, question } });
+      if (res.ok) {
+        document.getElementById('ai-out').textContent = `${res.data.answer} [delay_code=${res.data.delay_classification.code}, tools=${res.data.tools_used.join(', ')}]`;
+      }
+    }
+  </script>
+</body>
+</html>

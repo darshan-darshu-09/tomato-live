@@ -1,0 +1,64 @@
+name: Tomato Live CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: tomato_live_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma Client & Migrate
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/tomato_live_test?schema=public
+        run: |
+          npx prisma generate
+          npx prisma migrate deploy
+
+      - name: Build
+        run: npm run build
+
+      - name: Run Integration & Dispatch Race Tests
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/tomato_live_test?schema=public
+          REDIS_URL: redis://localhost:6379
+          JWT_SECRET: ci_test_jwt_secret
+          PAYMENT_WEBHOOK_SECRET: whsec_aiopen_r2_test
+          ENABLE_EVAL_HOOKS: "true"
+          OFFER_TIMEOUT_MS: "2000"
+        run: npm run test:e2e

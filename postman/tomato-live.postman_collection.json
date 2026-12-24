@@ -1,0 +1,191 @@
+{
+  "info": {
+    "name": "Tomato Live — Full E2E & Bonus Verification",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:3000" },
+    { "key": "webhookSecret", "value": "whsec_aiopen_r2_test" },
+    { "key": "customerToken", "value": "" },
+    { "key": "restaurantToken", "value": "" },
+    { "key": "restaurantId", "value": "" },
+    { "key": "riderToken", "value": "" },
+    { "key": "riderId", "value": "" },
+    { "key": "orderId", "value": "" },
+    { "key": "offerId", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "1. Seed Eval Actors",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "const d = pm.response.json();",
+              "pm.collectionVariables.set('customerToken', d.customers[0].token);",
+              "pm.collectionVariables.set('restaurantToken', d.restaurants[0].token);",
+              "pm.collectionVariables.set('restaurantId', d.restaurants[0].id);",
+              "pm.collectionVariables.set('riderToken', d.riders[0].token);",
+              "pm.collectionVariables.set('riderId', d.riders[0].id);"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/api/eval/actors",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"riders\": 2,\n  \"restaurants\": 1,\n  \"customers\": 1,\n  \"near\": { \"lat\": 12.9716, \"lng\": 77.5946 },\n  \"rider_capacity\": 2\n}"
+        }
+      }
+    },
+    {
+      "name": "2. Create Order (Idempotent)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "const d = pm.response.json();",
+              "pm.collectionVariables.set('orderId', d.id);"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{customerToken}}" },
+          { "key": "Idempotency-Key", "value": "postman-order-{{$timestamp}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "url": "{{baseUrl}}/api/orders",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"restaurant_id\": \"{{restaurantId}}\",\n  \"items\": [{ \"name\": \"Paneer Tikka\", \"quantity\": 2, \"price\": 225 }],\n  \"dropoff\": { \"lat\": 12.982, \"lng\": 77.605 }\n}"
+        }
+      }
+    },
+    {
+      "name": "3. Payment Webhook (Auto HMAC-SHA256 Signed)",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "exec": [
+              "const ts = Math.floor(Date.now() / 1000);",
+              "const orderId = pm.collectionVariables.get('orderId');",
+              "const secret = pm.collectionVariables.get('webhookSecret');",
+              "const payload = JSON.stringify({ id: 'evt_' + ts, type: 'payment.succeeded', data: { order_id: orderId, amount: 450 } });",
+              "const sig = CryptoJS.HmacSHA256(ts + '.' + payload, secret).toString(CryptoJS.enc.Hex);",
+              "pm.variables.set('signedBody', payload);",
+              "pm.variables.set('xSignature', 't=' + ts + ',v1=' + sig);"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "X-Signature", "value": "{{xSignature}}" }
+        ],
+        "url": "{{baseUrl}}/api/payments/webhook",
+        "body": { "mode": "raw", "raw": "{{signedBody}}" }
+      }
+    },
+    {
+      "name": "4. Restaurant ACCEPT Order",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{restaurantToken}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "url": "{{baseUrl}}/api/orders/{{orderId}}/status",
+        "body": { "mode": "raw", "raw": "{ \"status\": \"ACCEPTED\" }" }
+      }
+    },
+    {
+      "name": "5. Restaurant READY (Triggers Async BullMQ Dispatch)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{restaurantToken}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "url": "{{baseUrl}}/api/orders/{{orderId}}/status",
+        "body": { "mode": "raw", "raw": "{ \"status\": \"READY\" }" }
+      }
+    },
+    {
+      "name": "6. Rider Poll Offers",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "const d = pm.response.json();",
+              "if (d.offers && d.offers.length > 0) pm.collectionVariables.set('offerId', d.offers[0].offer_id);"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{riderToken}}" }],
+        "url": "{{baseUrl}}/api/riders/{{riderId}}/offers"
+      }
+    },
+    {
+      "name": "7. Rider Accept Offer",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Authorization", "value": "Bearer {{riderToken}}" }],
+        "url": "{{baseUrl}}/api/riders/{{riderId}}/offers/{{offerId}}/accept"
+      }
+    },
+    {
+      "name": "8. Rider Location Ping",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{riderToken}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "url": "{{baseUrl}}/api/riders/{{riderId}}/location",
+        "body": { "mode": "raw", "raw": "{ \"lat\": 12.976, \"lng\": 77.599, \"speed\": 26 }" }
+      }
+    },
+    {
+      "name": "9. AI Support — Grounded Status & Delay Classification",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{customerToken}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "url": "{{baseUrl}}/api/support/ask",
+        "body": {
+          "mode": "raw",
+          "raw": "{ \"order_id\": \"{{orderId}}\", \"question\": \"Where is my order and why is it late?\" }"
+        }
+      }
+    },
+    {
+      "name": "10. Inspect Zone Surge (Bonus)",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{customerToken}}" }],
+        "url": "{{baseUrl}}/api/ops/surge?lat=12.9716&lng=77.5946"
+      }
+    }
+  ]
+}
